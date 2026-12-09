@@ -1,0 +1,43 @@
+
+# Dependencies
+node_modules/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Firebase credentials
+config/dsl_serviceAccountKey.json
+*firebase-adminsdk*.json
+*serviceAccount*.json
+*service-account*.json
+credentials.json
+secrets/
+
+# Private keys
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs
+logs/
+*.log
+
+# Build and cache
+dist/
+build/
+coverage/
+.cache/
+tmp/
+temp/
+
+# IDE
+.vscode/
+.idea/
+
+# Operating system
+.DS_Store
+Thumbs.db
+Desktop.ini
