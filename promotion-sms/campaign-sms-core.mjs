@@ -23,7 +23,7 @@ export function usageFrom(d) {
   if (!Number.isSafeInteger(count) || count < 0 || !Number.isFinite(lastAt) || lastAt < 0) throw Error('Invalid usage record');
   return {count,lastAt,lastOrderId:d?.lastOrderId??null};
 }
-export function isSendable(p, now=Date.now()) {return !!p && p.visibility !== 'staff' && active(p,now);}
+export function isSendable(p, now=Date.now()) {return !!p && !p.smsArchivedAt && !p.deletedAt && p.status !== 'deleted' && p.visibility !== 'staff' && active(p,now);}
 export function canNotify(p, history, phone, usage, now=Date.now(), historyReady=true) {
   return isSendable(p,now) && (historyReady || ['all','targeted'].includes(p.audience)) && eligible(p,history,phone,now,usage);
 }
