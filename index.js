@@ -16,19 +16,33 @@ app.use(express.json());
 const jwt = require("jsonwebtoken");
 
 // ----------------- Initialize Firebase Admin SDK -----------------
+// Cloud Run uses its attached runtime service account (ADC).
+// Local development keeps the existing private JSON key configuration.
+const projectId = "deluxe-shoe-laundry";
+const isCloudRun = Boolean(process.env.K_SERVICE);
 const serviceAccountPath = process.env.FIREBASE_SERVICE_ACCOUNT_KEY_PATH;
 
-if (!serviceAccountPath) {
-  console.error('FIREBASE_SERVICE_ACCOUNT_KEY_PATH is not set in .env');
-  process.exit(1);
+if (!admin.apps.length) {
+  if (isCloudRun) {
+    admin.initializeApp({
+      credential: admin.credential.applicationDefault(),
+      projectId,
+    });
+    console.info("Firebase Admin initialized with Cloud Run ADC");
+  } else if (serviceAccountPath) {
+    const serviceAccount = require(path.resolve(serviceAccountPath));
+    admin.initializeApp({
+      credential: admin.credential.cert(serviceAccount),
+    });
+    console.info("Firebase Admin initialized with local credentials");
+  } else {
+    admin.initializeApp({
+      credential: admin.credential.applicationDefault(),
+      projectId,
+    });
+    console.info("Firebase Admin initialized with local ADC");
+  }
 }
-
-// Resolve absolute path to service account JSON
-const serviceAccount = require(path.resolve(serviceAccountPath));
-
-admin.initializeApp({
-  credential: admin.credential.cert(serviceAccount)
-});
 
 const db = admin.firestore();
 
@@ -483,6 +497,17 @@ app.post("/api/sms", requireSmsStaff, smsLimiter, async (req, res) => {
   }
 });
 
+// ----------------- Promotional SMS API -----------------
+// Keep the transactional /api/sms handler above unchanged.
+require("./promotion-sms/register.cjs")({
+  app,
+  db,
+  admin,
+  getAccessToken,
+  sendSMS,
+  newSmsTransactionId,
+});
+
 // ----------------- Health Check / Root -----------------
 app.get("/", (req, res) => {
   res.status(200).json({
@@ -495,7 +520,7 @@ app.get("/", (req, res) => {
 
 
 // ----------------- Start Server -----------------
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
+const PORT = Number(process.env.PORT || 3000);
+app.listen(PORT, "0.0.0.0", () => {
   console.log(`Server running on port ${PORT}`);
 });
