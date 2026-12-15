@@ -12,6 +12,8 @@ export function validate(p){
   const title=String(p.title??'').trim().slice(0,100); if(!title) throw new Error('Title required');
   const audience=oneOf(p.audience,['all','orders','spend','serviceHistory','new','returning','inactive','targeted']);
   const orderCountMode=oneOf(p.orderCountMode??'completed',['completed','submitted']);
+  const orderCountRule=oneOf(p.orderCountRule??'minimum',['minimum','exact','every']);
+  if(orderCountRule!=='minimum' && audience!=='orders')throw new Error('Order milestones require order-count audience');
   const reward=oneOf(p.reward,['fixed','percent','credit','freeService','servicePercent','serviceFixed']);
   const frequency=oneOf(p.frequency,['once','unlimited','repeat']);
   if(frequency==='repeat' && audience!=='orders')throw new Error('Repeat is supported only for order-count rewards');
@@ -19,6 +21,7 @@ export function validate(p){
   const startsAt=millis(p.startsAt),endsAt=millis(p.endsAt); if(!Number.isFinite(startsAt)||!Number.isFinite(endsAt)||endsAt<=startsAt)throw new Error('Invalid validity period');
   const days=number(p.days,0,36500), threshold=number(p.threshold,0,1e9), value=number(p.value,0,1e7);
   if(['orders','serviceHistory'].includes(audience)&&(!Number.isInteger(threshold)||threshold<1))throw new Error('Positive whole-number count required');
+  if(orderCountRule!=='minimum' && (days!==0 || orderCountMode!=='submitted' || frequency!==(orderCountRule==='exact'?'once':'repeat')))throw new Error('Milestones require lifetime submitted orders and the matching redemption frequency');
   if(!Number.isInteger(days))throw new Error('Whole-number days required');
   if(audience==='inactive'&&threshold<1)throw new Error('Inactive days required');
   if(audience==='spend'&&threshold<=0)throw new Error('Positive spend required');
@@ -32,7 +35,7 @@ export function validate(p){
   if(targets.length>1000)throw new Error('Target list exceeds 1,000 numbers');
   const code=String(p.code??'').trim().toUpperCase().slice(0,40);
   const maxUses=number(p.maxUses,0,1e7); if(!Number.isInteger(maxUses))throw new Error('Whole-number usage limit required');
-  return {title,description:String(p.description??'').trim().slice(0,1000),audience,orderCountMode,reward,frequency,startsAt,endsAt,days,threshold,value,rewardServiceId,historyServiceId,targets,code,minBill:number(p.minBill,0,1e7),maxDiscount:number(p.maxDiscount,0,1e7),visibility:oneOf(p.visibility,['public','eligible','staff']),requiredServiceId:String(p.requiredServiceId??'').trim(),maxUses};
+  return {title,description:String(p.description??'').trim().slice(0,1000),audience,orderCountMode,orderCountRule,reward,frequency,startsAt,endsAt,days,threshold,value,rewardServiceId,historyServiceId,targets,code,minBill:number(p.minBill,0,1e7),maxDiscount:number(p.maxDiscount,0,1e7),visibility:oneOf(p.visibility,['public','eligible','staff']),requiredServiceId:String(p.requiredServiceId??'').trim(),maxUses};
 }
 // Adapter: confirm actual completion timestamp & service line schema before rollout.
 export const completedDate=o=>millis(o.completedAt??o.timestamp);
@@ -54,8 +57,29 @@ export function profile(orders,now=Date.now()){
   const dated=completed.filter(o=>Number.isFinite(completedDate(o))&&completedDate(o)<=now);
   return {completed,dated,last:dated.reduce((a,o)=>Math.max(a,completedDate(o)),0),unknownDates:completed.length-dated.length};
 }
+// Milestones count individual valid submitted order documents, not invoices.
+export const milestoneRule=p=>p.audience==='orders' && ['exact','every'].includes(p.orderCountRule);
+const orderKey=o=>String(o.__orderId??o.__simulationDocumentId??o.orderId??'');
+// Fail closed on missing/duplicate IDs or dates for an ordinal calculation.
+export function milestonePosition(history,now=Date.now(),current=null){
+  const rows=history.filter(isSubmittedOrder);
+  const seen=new Set();
+  for(const o of rows){const k=orderKey(o),t=millis(o.timestamp);if(!k||seen.has(k)||!Number.isFinite(t)||t<0||t>now)return null;seen.add(k);}
+  if(!current)return rows.length+1;
+  const k=orderKey(current),t=millis(current.timestamp);
+  if(!k||seen.has(k)||!isSubmittedOrder(current)||!Number.isFinite(t)||t<0||t>now)return null;
+  return 1+rows.filter(o=>{const ot=millis(o.timestamp);return ot<t||(ot===t&&orderKey(o)<k);}).length;
+}
+export function milestoneEligible(p,position,usage={}){
+  if(!milestoneRule(p)||!Number.isSafeInteger(position)||position<1||!Number.isSafeInteger(p.threshold)||p.threshold<1||p.days!==0||p.orderCountMode!=='submitted')return false;
+  const count=usage.count??0, claimed=usage.redeemedMilestones??[];
+  if(!Number.isSafeInteger(count)||count<0||!Array.isArray(claimed)||claimed.length!==count||new Set(claimed).size!==claimed.length||claimed.some(n=>!Number.isSafeInteger(n)||n<1))return false;
+  if(p.orderCountRule==='exact')return p.frequency==='once'&&count===0&&position===p.threshold;
+  return p.frequency==='repeat'&&position%p.threshold===0&&!claimed.includes(position);
+}
 // One shared qualification rule for simulation, quote and settlement.
 export function qualifyingOrders(p,orders,now=Date.now(),usage={}){
+  if(milestoneRule(p))return orders.filter(o=>isSubmittedOrder(o)&&Number.isFinite(millis(o.timestamp))&&millis(o.timestamp)<=now);
   const submitted=p.audience==='orders'&&p.orderCountMode==='submitted';
   const dateOf=submitted?o=>millis(o.timestamp):completedDate;
   const accepts=submitted?isSubmittedOrder:isCompletedOrder;
@@ -67,8 +91,12 @@ export function qualifyingOrders(p,orders,now=Date.now(),usage={}){
       (p.frequency!=='repeat'||(t>(usage.lastAt??0)&&(!usage.lastOrderId||o.__orderId!==usage.lastOrderId)));
   });
 }
-export function eligible(p,orders,phone,now=Date.now(),usage={}){
+export function eligible(p,orders,phone,now=Date.now(),usage={},currentOrder=null){
   if(!phone)return false;
+  if(milestoneRule(p)){
+    if(currentOrder && millis(currentOrder.timestamp)<millis(p.startsAt))return false;
+    return milestoneEligible(p,milestonePosition(orders,now,currentOrder),usage);
+  }
   if(p.frequency==='once'&&(usage.count??0)>0)return false;
   const h=profile(orders,now);
   const valid=qualifyingOrders(p,orders,now,usage);

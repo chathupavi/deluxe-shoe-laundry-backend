@@ -21,14 +21,14 @@ export function approvedPreview(j,phone) {
 export function usageFrom(d) {
   const count = d?.count ?? 0, lastAt = d?.lastAt == null ? 0 : millis(d.lastAt);
   if (!Number.isSafeInteger(count) || count < 0 || !Number.isFinite(lastAt) || lastAt < 0) throw Error('Invalid usage record');
-  return {count,lastAt,lastOrderId:d?.lastOrderId??null};
+  return {count,lastAt,lastOrderId:d?.lastOrderId??null,redeemedMilestones:d?.redeemedMilestones??[]};
 }
 export function isSendable(p, now=Date.now()) {return !!p && !p.smsArchivedAt && !p.deletedAt && p.status !== 'deleted' && p.visibility !== 'staff' && active(p,now);}
 export function canNotify(p, history, phone, usage, now=Date.now(), historyReady=true) {
   return isSendable(p,now) && (historyReady || ['all','targeted'].includes(p.audience)) && eligible(p,history,phone,now,usage);
 }
 const fields = ['title','audience','orderCountMode','reward','frequency','startsAt','endsAt','days','threshold','value','rewardServiceId','historyServiceId','targets','code','minBill','maxDiscount','visibility','requiredServiceId','maxUses'];
-export function fingerprint(p){return hash(JSON.stringify(fields.map(k=>p[k]??null)));}
+export function fingerprint(p){return hash(JSON.stringify((p.orderCountRule&&p.orderCountRule!=="minimum"?[...fields,"orderCountRule"]:fields).map(k=>p[k]??null)));}
 const cash = v => `Rs ${Number(v).toLocaleString('en-LK',{maximumFractionDigits:2})}`;
 const date = v => new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Colombo',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(v));
 export function makeMessage(p, template, names) {
@@ -51,7 +51,9 @@ export function makeMessage(p, template, names) {
   if(p.requiredServiceId)terms.push(`requires ${service(p.requiredServiceId)}`);
   if(p.code)terms.push(`code ${p.code}`);
   if(p.frequency==='once')terms.push('once per customer');
-  if(p.frequency==='repeat')terms.push('requalify after redemption');
+  if(p.audience==='orders'&&p.orderCountRule==='exact')terms.push(`Only order no. ${p.threshold}`);
+  if(p.audience==='orders'&&p.orderCountRule==='every')terms.push(`Every ${p.threshold} orders`);
+  else if(p.frequency==='repeat')terms.push('requalify after redemption');
   if(p.maxUses>0)terms.push('limited redemptions');
   const message=`Deluxe Shoe Laundry: ${intro}! ${offer}. Until ${date(p.endsAt)} SL time.${terms.length?' '+terms.join('; ')+'.':''} Subject to eligibility and availability.`;
   if(message.length>500)throw Error('SMS exceeds 500 characters; simplify campaign terms');
